@@ -34,6 +34,8 @@ def _migrate_sqlite(conn) -> None:
         "next_retry_at": "next_retry_at DATETIME",
         "label_printed": "label_printed VARCHAR(20)",
         "label_print_error": "label_print_error TEXT",
+        "shopify_fulfilled": "shopify_fulfilled VARCHAR(20)",
+        "cancel_requested": "cancel_requested BOOLEAN DEFAULT 0",
     }
 
     for column_name, column_sql in columns_to_add.items():
@@ -81,6 +83,11 @@ def _migrate_postgresql(conn) -> None:
         "label_printed": "VARCHAR(20)",
         "label_print_error": "TEXT",
         "collected_at": "TIMESTAMP",
+        "delivery_time": "VARCHAR(50)",
+        "is_self_pickup": "BOOLEAN DEFAULT FALSE",
+        "tiktok_synced": "VARCHAR(20)",
+        "shopify_fulfilled": "VARCHAR(20)",
+        "cancel_requested": "BOOLEAN DEFAULT FALSE",
     }
 
     for column_name, column_type in columns_to_add.items():

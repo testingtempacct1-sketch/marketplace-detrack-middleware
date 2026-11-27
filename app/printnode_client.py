@@ -59,12 +59,35 @@ def get_printer_info() -> dict | None:
         raise PrintNodeError(f"PrintNode connection failed: {exc}") from exc
 
 
-def print_label(pdf_bytes: bytes, title: str = "Shipping Label") -> dict:
+def print_label(pdf_bytes: bytes, title: str = "Shipping Label", order_sync_id: int = None, do_number: str = None) -> dict:
     """
-    Send a label to PrintNode for printing.
+    Send a label to PrintNode or internal print queue for printing.
     Converts PDF to PNG first for correct sizing on Brother QL printers.
     Never raises — printing failures should not break order creation.
     """
+    # Use internal print queue if enabled
+    if settings.use_print_queue:
+        try:
+            from app.database import SessionLocal
+            from app.print_queue_client import submit_print_job
+            db = SessionLocal()
+            result = submit_print_job(
+                db=db,
+                pdf_bytes=pdf_bytes,
+                title=title,
+                order_sync_id=order_sync_id,
+                do_number=do_number,
+            )
+            db.close()
+            if result.get("queued"):
+                logger.info(f"[PrintQueue] Job queued: {title}")
+                return {"printed": True, "queued": True, "job_id": result.get("job_id"), "title": title}
+            else:
+                return {"printed": False, "reason": result.get("reason", "Queue failed")}
+        except Exception as exc:
+            logger.error(f"[PrintQueue] Exception: {exc}")
+            return {"printed": False, "reason": str(exc)}
+
     if not _is_configured():
         logger.warning(
             "[PrintNode] Not configured — skipping print. "
@@ -172,13 +195,21 @@ def print_shipping_label(order_sync) -> dict:
         if order_sync.items_json:
             try:
                 raw_items = json.loads(order_sync.items_json)
-                items = [
-                    {
-                        "description": item.get("name") or "Item",
-                        "quantity": item.get("quantity") or 1,
-                    }
-                    for item in raw_items
-                ]
+                # Merge duplicate items by SKU/name
+                merged = {}
+                for item in raw_items:
+                    name = item.get("name") or "Item"
+                    # Clean name: remove 【...】 prefix and [SKU] suffix
+                    import re
+                    name = re.sub('【[^】]*】', '', name).strip()
+                    name = re.sub(r'\[[^\]]*\]\s*$', '', name).strip()
+                    key = item.get("sku") or name
+                    qty = item.get("quantity") or 1
+                    if key in merged:
+                        merged[key]["quantity"] += qty
+                    else:
+                        merged[key] = {"description": name, "quantity": qty}
+                items = list(merged.values())
             except Exception:
                 items = [{"description": "Order items", "quantity": 1}]
 
@@ -197,7 +228,7 @@ def print_shipping_label(order_sync) -> dict:
 
         # Send to printer
         title = f"Label — {order_sync.detrack_do_number or order_sync.source_order_id}"
-        result = print_label(pdf_bytes, title=title)
+        result = print_label(pdf_bytes, title=title, order_sync_id=order_sync.id, do_number=order_sync.detrack_do_number)
 
         if result.get("printed"):
             logger.info(

@@ -20,3 +20,4 @@ class StandardOrder(BaseModel):
     items: list[StandardOrderItem]
     remarks: str | None = None
     delivery_date: str | None = None
+    order_value: float | None = None

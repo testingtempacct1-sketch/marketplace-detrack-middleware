@@ -104,6 +104,7 @@ def _generate_barcode_image(do_number: str) -> io.BytesIO:
         "text_distance": 2,
         "quiet_zone": 2,
         "dpi": 300,
+        "write_text": False,
     })
     code = Code128(do_number, writer=writer)
     code.write(buffer, options={
@@ -113,6 +114,7 @@ def _generate_barcode_image(do_number: str) -> io.BytesIO:
         "text_distance": 2,
         "quiet_zone": 2,
         "dpi": 300,
+        "write_text": False,
     })
     buffer.seek(0)
     return buffer
@@ -194,16 +196,16 @@ def generate_label_pdf(
         wrapped = _wrap_text(item_text, 45)
         item_lines.extend(wrapped)
 
-    remarks_lines = _wrap_text(remarks or "", 50) if remarks else []
+    remarks_lines = _wrap_text(remarks or "", 35) if remarks else []
 
     # Calculate height dynamically with minimum 150mm
     header_h = 20 * mm
     do_section_h = 16 * mm
-    barcode_h = 28 * mm
+    barcode_h = 22 * mm
     qr_customer_h = max(30 * mm, (3 + len(address_lines)) * 5 * mm + 20 * mm)
     divider_h = 3 * mm
     items_h = (2 + len(item_lines)) * 5.5 * mm
-    remarks_h = (2 + len(remarks_lines)) * 5 * mm if remarks_lines else 0
+    remarks_h = (2 + len(remarks_lines)) * 6 * mm if remarks_lines else 0
     footer_h = 10 * mm
     padding_total = 10 * mm
 
@@ -225,13 +227,27 @@ def generate_label_pdf(
     c.rect(0, y - header_height, LABEL_WIDTH, header_height, fill=1, stroke=0)
 
     # Store name
+    store_name, store_sub = "ZEN ZU FU", "zenzufudurians.com.sg"
+    try:
+        from app.tiktok_shops import label_identity
+        _ident = label_identity(source)
+        if _ident:
+            store_name, store_sub = _ident[0].upper(), _ident[1]
+    except Exception:
+        pass
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    _name_font = CJK_FONT if any(ord(ch) > 0x2E80 for ch in store_name) else "Helvetica-Bold"
+    _name_size = 14
+    while _name_size > 8 and stringWidth(store_name, _name_font, _name_size) > LABEL_WIDTH - PADDING * 2 - 24 * mm:
+        _name_size -= 1
     c.setFillColor(COLOR_WHITE)
-    c.setFont("Helvetica-Bold", 14)
-    c.drawString(PADDING, y - 11 * mm, "ZEN ZU FU")
+    c.setFont(_name_font, _name_size)
+    c.drawString(PADDING, y - 11 * mm, store_name)
 
-    c.setFillColor(colors.HexColor("#B4B2A9"))
-    c.setFont("Helvetica", 7)
-    c.drawString(PADDING, y - 16 * mm, "zenzufudurians.com.sg")
+    if store_sub:
+        c.setFillColor(colors.HexColor("#B4B2A9"))
+        c.setFont("Helvetica", 7)
+        c.drawString(PADDING, y - 16 * mm, store_sub)
 
     # Source badge
     source_label = _get_source_label(source)
@@ -258,7 +274,14 @@ def generate_label_pdf(
     c.drawString(PADDING, y - 5 * mm, "DELIVERY ORDER")
 
     c.setFillColor(COLOR_DARK)
-    c.setFont("Helvetica-Bold", 16)
+    # Use CJK font if customer name contains Chinese characters
+    import unicodedata
+    def _has_cjk(text):
+        return any(unicodedata.east_asian_width(ch) in ('W', 'F') for ch in (text or ''))
+    if _has_cjk(customer_name):
+        c.setFont(CJK_FONT, 14)
+    else:
+        c.setFont("Helvetica-Bold", 16)
     c.drawString(PADDING, y - 13 * mm, do_number)
 
     y -= do_bg_h + 2 * mm
@@ -280,10 +303,6 @@ def generate_label_pdf(
             height=barcode_h_draw,
             preserveAspectRatio=False,
         )
-
-        c.setFillColor(COLOR_GRAY)
-        c.setFont("Helvetica", 6)
-        c.drawCentredString(LABEL_WIDTH / 2, y - 5 * mm - barcode_h_draw - 3 * mm, do_number)
 
         y -= barcode_h
 
@@ -319,7 +338,14 @@ def generate_label_pdf(
     c.drawString(info_x, info_y, "DELIVER TO")
 
     c.setFillColor(COLOR_DARK)
-    c.setFont("Helvetica-Bold", 12)
+    import unicodedata
+    def _has_cjk2(text):
+        return any(unicodedata.east_asian_width(ch) in ('W', 'F') for ch in (text or ''))
+    if _has_cjk2(customer_name):
+        _ensure_cjk_font()
+        c.setFont(CJK_FONT, 12)
+    else:
+        c.setFont("Helvetica-Bold", 12)
     c.drawString(info_x, info_y - 5 * mm, customer_name or "")
 
     c.setFont("Helvetica", 12)
@@ -367,12 +393,12 @@ def generate_label_pdf(
         c.drawString(PADDING, y, "REMARKS")
         y -= 5 * mm
 
-        font_name, font_size = _cjk_font(7)
+        font_name, font_size = _cjk_font(11)
         c.setFont(font_name, font_size)
         for rline in remarks_lines:
             c.setFillColor(colors.HexColor("#444441"))
             c.drawString(PADDING, y, rline)
-            y -= 4 * mm
+            y -= 5 * mm
 
     # ── FOOTER ────────────────────────────────────────────────────────
     footer_y = 4 * mm

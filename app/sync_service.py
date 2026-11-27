@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.detrack_client import (
     DetrackAPIError,
     create_detrack_job,
@@ -150,11 +151,18 @@ def _order_sync_to_dict(order_sync: OrderSync) -> dict:
         "error_message": order_sync.error_message,
         "remarks": order_sync.remarks,
         "delivery_date": order_sync.delivery_date,
+        "delivery_time": order_sync.delivery_time,
         "retry_count": order_sync.retry_count,
         "last_retry_at": order_sync.last_retry_at.isoformat() if order_sync.last_retry_at else None,
         "next_retry_at": order_sync.next_retry_at.isoformat() if order_sync.next_retry_at else None,
         "label_printed": order_sync.label_printed,
         "label_print_error": order_sync.label_print_error,
+        "order_value": float(order_sync.order_value) if order_sync.order_value else None,
+        "items_json": order_sync.items_json,
+        "assigned_driver": order_sync.assigned_driver,
+        "tracking_link": order_sync.tracking_link,
+        "tiktok_synced": order_sync.tiktok_synced,
+        "is_self_pickup": bool(order_sync.is_self_pickup),
         "collected_at": order_sync.collected_at.isoformat() if order_sync.collected_at else None,
         "created_at": order_sync.created_at.isoformat() if order_sync.created_at else None,
         "updated_at": order_sync.updated_at.isoformat() if order_sync.updated_at else None,
@@ -285,9 +293,25 @@ def extract_detrack_webhook_info(payload: dict) -> dict:
         ("delivery", "reason"),
     )
 
+    tracking_link = _get_nested(
+        payload,
+        ("tracking_link",),
+        ("data", "tracking_link"),
+        ("job", "tracking_link"),
+    )
+    assigned_driver = _get_nested(
+        payload,
+        ("assign_to",),
+        ("data", "assign_to"),
+        ("job", "assign_to"),
+    )
+
     return {
         "do_number": str(do_number) if do_number is not None else None,
         "job_id": str(job_id) if job_id is not None else None,
+        "tracking_link": tracking_link,
+        "assigned_driver": str(assigned_driver) if assigned_driver else None,
+        "date": _get_nested(payload, ("date",), ("data", "date"), ("job", "date")),
         "status": str(status) if status is not None else "unknown",
         "reason": str(reason) if reason is not None else None,
     }
@@ -323,12 +347,12 @@ def update_delivery_status_from_detrack(db: Session, payload: dict) -> dict:
             remarks = job_data.get("instructions") or None
             delivery_date = job_data.get("date") or None
             raw_items = job_data.get("items") or []
-            items = [{"description": i.get("description") or "Item", "quantity": i.get("quantity") or 1} for i in raw_items] or [{"description": "Shopee Order", "quantity": 1}]
+            items = [{"description": f"{i.get('description') or 'Item'} [{i.get('sku')}]" if i.get('sku') else (i.get('description') or 'Item'), "quantity": i.get("quantity") or 1} for i in raw_items] or [{"description": "Shopee Order", "quantity": 1}]
             
             
             # Save to DB
             import json as json_module
-            from datetime import datetime
+            import datetime as _dt
             items_json = json_module.dumps([{"name": i.get("description") or "Item", "quantity": i.get("quantity") or 1} for i in raw_items])
             order_sync = OrderSync(
                 source="shopee",
@@ -422,6 +446,20 @@ def update_delivery_status_from_detrack(db: Session, payload: dict) -> dict:
     order_sync.delivery_status = status
     order_sync.error_message = None if not reason else f"Detrack status reason: {reason}"
     order_sync.updated_at = datetime.utcnow()
+    # Update driver, tracking link and delivery date from webhook
+    if info.get("assigned_driver"):
+        order_sync.assigned_driver = info.get("assigned_driver")
+    if info.get("tracking_link"):
+        order_sync.tracking_link = info.get("tracking_link")
+    if info.get("date"):
+        order_sync.delivery_date = info.get("date")
+    # Update driver, tracking link and delivery date from webhook
+    if info.get("assigned_driver"):
+        order_sync.assigned_driver = info.get("assigned_driver")
+    if info.get("tracking_link"):
+        order_sync.tracking_link = info.get("tracking_link")
+    if info.get("date"):
+        order_sync.delivery_date = info.get("date")
 
     if job_id and not order_sync.detrack_job_id:
         order_sync.detrack_job_id = job_id
@@ -452,6 +490,62 @@ def update_delivery_status_from_detrack(db: Session, payload: dict) -> dict:
             }
             order_sync.error_message = f"Shopify fulfilment failed: {exc}"
 
+
+
+    # WhatsApp notifications - PAUSED (Meta account issue 63112)
+
+    # TikTok fulfillment — mark as in transit when out for delivery, shipped when completed
+    tiktok_fulfillment_result = None
+    if order_sync.source == "tiktok_shop" and status.lower() in ("completed", "out_for_delivery"):
+        try:
+            from app.tiktok_shop_client import get_order_detail, ship_package
+            import re
+            tiktok_order_id = None
+            if order_sync.remarks:
+                m = re.search(r"TikTok Order ID:(\d+)", order_sync.remarks)
+                if m:
+                    tiktok_order_id = m.group(1)
+            if tiktok_order_id:
+                import time as _time
+                _time.sleep(2)  # Wait for TikTok to process status
+                order_data = get_order_detail([tiktok_order_id])
+                orders = order_data.get("orders", [])
+                if orders:
+                    order = orders[0]
+                    packages = order.get("packages", [])
+                    line_items = order.get("line_items", [])
+                    # Use confirmed working delivery_option_id for Singapore
+                    delivery_option_id = "7083316167611254529"
+                    # Always use TikTok Order ID as tracking number
+                    tracking_number = tiktok_order_id
+                    import logging as _tiktok_log
+                    _tiktok_log.info(f"[TikTok] Attempting ship: package_ids={[p.get('id') for p in packages]}, tracking={tracking_number}, delivery_option={delivery_option_id}")
+                    for pkg in packages:
+                        package_id = pkg.get("id")
+                        if package_id:
+                            if status.lower() == "completed":
+                                # Mark as DELIVERED for completed orders
+                                from app.tiktok_shop_client import deliver_package
+                                deliver_package(package_id)
+                            else:
+                                # Mark as IN_TRANSIT for out_for_delivery
+                                ship_package(
+                                    package_id=package_id,
+                                    tracking_number=tracking_number,
+                                    delivery_option_id=delivery_option_id,
+                                )
+                    tiktok_fulfillment_result = {
+                        "fulfilled": True,
+                        "tiktok_order_id": tiktok_order_id,
+                        "packages": [p.get("id") for p in packages],
+                    }
+                    logger.info(f"[TikTok] Fulfilled order {tiktok_order_id} for {order_sync.detrack_do_number}")
+            else:
+                tiktok_fulfillment_result = {"fulfilled": False, "reason": "No TikTok order ID in remarks"}
+        except Exception as exc:
+            tiktok_fulfillment_result = {"fulfilled": False, "error": str(exc)}
+            logger.error(f"[TikTok] Fulfillment failed for {order_sync.detrack_do_number}: {exc}")
+
     db.commit()
     _log_status_change(
         db, order_sync.id, "delivery", previous_status, status,
@@ -472,6 +566,7 @@ def update_delivery_status_from_detrack(db: Session, payload: dict) -> dict:
         "previous_delivery_status": previous_status,
         "new_delivery_status": order_sync.delivery_status,
         "shopify_fulfilment_result": shopify_fulfilment_result,
+        "tiktok_fulfillment_result": tiktok_fulfillment_result,
         "received": info,
     }
 
@@ -586,6 +681,7 @@ def create_order_and_send_to_detrack(db: Session, order: StandardOrder) -> dict:
         items_json=_items_to_json(order),
         remarks=order.remarks,
         delivery_date=resolved_delivery_date,
+        order_value=order.order_value,
         detrack_do_number=detrack_payload["data"]["do_number"],
         sync_status="pending",
         retry_count=0,
@@ -594,6 +690,47 @@ def create_order_and_send_to_detrack(db: Session, order: StandardOrder) -> dict:
     db.add(order_sync)
     db.commit()
     db.refresh(order_sync)
+    # Print label immediately — before Detrack sync so label prints even if Detrack fails
+    try:
+        from app.printnode_client import print_shipping_label
+        from app.telegram_client import send_print_failure_alert
+        order_sync.label_printed = "printing"
+        db.commit()
+        print_result = print_shipping_label(order_sync)
+        if print_result.get("printed"):
+            order_sync.label_printed = ("queued" if print_result.get("queued") else "printed")
+            order_sync.label_print_error = None
+        else:
+            order_sync.label_printed = "failed"
+            order_sync.label_print_error = print_result.get("reason", "Unknown error")
+            send_print_failure_alert(
+                order_sync_id=order_sync.id,
+                source=order_sync.source,
+                source_order_id=order_sync.source_order_id,
+                detrack_do_number=order_sync.detrack_do_number,
+                error=print_result.get("reason", "Unknown error"),
+            )
+        db.commit()
+    except Exception as print_exc:
+        logger.error(f"[Print] Label print error for order {order_sync.id}: {print_exc}")
+
+    if not settings.use_detrack:
+        order_sync.sync_status = "internal"
+        order_sync.delivery_status = "info_recv"
+        order_sync.error_message = None
+        order_sync.updated_at = datetime.utcnow()
+        db.commit()
+        _log_status_change(db, order_sync.id, "sync", "pending", "internal", "Detrack disabled. Order ready for the driver app.")
+        db.commit()
+        db.refresh(order_sync)
+        return {
+            "created": True,
+            "sent_to_detrack": False,
+            "message": "Order saved. Detrack is disabled, ready to scan.",
+            "order_sync_id": order_sync.id,
+            "sync_status": order_sync.sync_status,
+            "detrack_do_number": order_sync.detrack_do_number,
+        }
 
     try:
         detrack_response = create_detrack_job(detrack_payload)
@@ -618,45 +755,6 @@ def create_order_and_send_to_detrack(db: Session, order: StandardOrder) -> dict:
         db.commit()
         db.refresh(order_sync)
 
-        # Print shipping label
-        try:
-            from app.printnode_client import print_shipping_label
-            from app.telegram_client import send_print_failure_alert
-            # Mark as "printing" immediately to prevent duplicate submissions
-            order_sync.label_printed = "printing"
-            db.commit()
-            print_result = print_shipping_label(order_sync)
-
-            if print_result.get("printed"):
-                order_sync.label_printed = "printed"
-                order_sync.label_print_error = None
-                _log_status_change(
-                    db, order_sync.id, "sync", None, "label_printed",
-                    f"Label printed successfully. Job ID: {print_result.get('job_id')}"
-                )
-            else:
-                order_sync.label_printed = "failed"
-                order_sync.label_print_error = print_result.get("reason", "Unknown error")
-                _log_status_change(
-                    db, order_sync.id, "sync", None, "label_failed",
-                    f"Label print failed: {print_result.get('reason')}"
-                )
-                send_print_failure_alert(
-                    order_sync_id=order_sync.id,
-                    source=order_sync.source,
-                    source_order_id=order_sync.source_order_id,
-                    detrack_do_number=order_sync.detrack_do_number,
-                    error=print_result.get("reason", "Unknown error"),
-                )
-
-            db.commit()
-            logger.info(f"[Print] Order {order_sync.id} print result: {print_result}")
-
-        except Exception as exc:
-            order_sync.label_printed = "failed"
-            order_sync.label_print_error = str(exc)
-            db.commit()
-            logger.warning(f"[Print] Label printing failed for order {order_sync.id}: {exc}")
 
         return {
             "created": True,
@@ -797,6 +895,9 @@ def auto_retry_failed_detrack_jobs(db: Session) -> dict:
     Called by the scheduler every 5 minutes.
     Eligible = sync_status is detrack_failed AND next_retry_at is due AND retry_count < MAX.
     """
+    if not settings.use_detrack:
+        return {"attempted": 0, "succeeded": 0, "failed": 0, "permanent": 0}
+
     now = datetime.utcnow()
 
     eligible = (
@@ -860,6 +961,29 @@ def auto_retry_failed_detrack_jobs(db: Session) -> dict:
             _log_status_change(db, order_sync.id, "delivery", None, "created", "Detrack job created via auto-retry.")
             db.commit()
             succeeded += 1
+            # Print label after successful retry
+            try:
+                from app.printnode_client import print_shipping_label
+                from app.telegram_client import send_print_failure_alert
+                order_sync.label_printed = "printing"
+                db.commit()
+                print_result = print_shipping_label(order_sync)
+                if print_result.get("printed"):
+                    order_sync.label_printed = ("queued" if print_result.get("queued") else "printed")
+                    logger.info(f"[AutoRetry] Label printed for order {order_sync.id}")
+                else:
+                    order_sync.label_printed = "failed"
+                    order_sync.label_print_error = print_result.get("reason")
+                    send_print_failure_alert(
+                        order_sync_id=order_sync.id,
+                        source=order_sync.source,
+                        source_order_id=order_sync.source_order_id,
+                        detrack_do_number=order_sync.detrack_do_number,
+                        error=print_result.get("reason", "Unknown error"),
+                    )
+                db.commit()
+            except Exception as print_exc:
+                logger.error(f"[AutoRetry] Label print failed for order {order_sync.id}: {print_exc}")
 
             logger.info(
                 f"[AutoRetry] Order {order_sync.id} succeeded on attempt "
@@ -957,6 +1081,24 @@ def handle_shopify_order_cancelled(db: Session, payload: dict) -> dict:
     previous_sync_status = order_sync.sync_status
     previous_delivery_status = order_sync.delivery_status
 
+    if not settings.use_detrack:
+        outcome = _cancel_order_internal(db, order_sync, f"Shopify {shopify_order_name}")
+        messages = {
+            "delivered": "Order was already delivered. Record kept and alert sent.",
+            "held": "Order put on hold (driver has it).",
+            "cancelled": "Order cancelled.",
+        }
+        return {
+            "updated": True,
+            "message": messages[outcome],
+            "outcome": outcome,
+            "order_sync_id": order_sync.id,
+            "shopify_order_id": shopify_order_id,
+            "shopify_order_name": shopify_order_name,
+            "previous_sync_status": previous_sync_status,
+            "previous_delivery_status": previous_delivery_status,
+        }
+
     detrack_action = "not_attempted"
     detrack_result = None
     detrack_status_at_cancellation = None
@@ -992,12 +1134,53 @@ def handle_shopify_order_cancelled(db: Session, payload: dict) -> dict:
                 ),
             }
 
-            db.delete(order_sync)
-            db.commit()
+            # Check if driver already picked up
+            from app.models import DriverJob, Driver
+            driver_job = db.query(DriverJob).filter(
+                DriverJob.order_sync_id == order_sync.id,
+                DriverJob.status == "picked_up",
+            ).first()
+
+            if driver_job:
+                # Driver already picked up — put on hold instead of deleting
+                from app.driver_api import hold_order
+                hold_order(db, order_sync, "Order cancelled by customer", f"Shopify {shopify_order_name}", alert=False)
+                try:
+                    from app.telegram_client import send_telegram_message
+                    driver = db.query(Driver).filter(Driver.id == driver_job.driver_id).first()
+                    driver_name = driver.name if driver else "Unknown"
+                    do_num = order_sync.detrack_do_number if order_sync else "N/A"
+                    send_telegram_message(
+                        f"\U0001f6ab ORDER CANCELLED - DRIVER HAS IT\n"
+                        f"Order: {shopify_order_name}\n"
+                        f"DO: {do_num}\n"
+                        f"Driver: {driver_name}\n"
+                        f"Action: Job put ON HOLD — driver must return to warehouse"
+                    )
+                except Exception as tel_exc:
+                    logger.warning(f"[Shopify] Telegram alert failed: {tel_exc}")
+            else:
+                # Driver hasn't picked up — safe to delete
+                from app.print_queue_client import cancel_pending_for_order
+                cancel_pending_for_order(db, order_sync.id)
+                db.delete(order_sync)
+                db.commit()
+                try:
+                    from app.telegram_client import send_telegram_message
+                    do_num = order_sync.detrack_do_number if order_sync else "N/A"
+                    send_telegram_message(
+                        f"\U0001f6ab SHOPIFY ORDER CANCELLED\n"
+                        f"Order: {shopify_order_name}\n"
+                        f"DO: {do_num}\n"
+                        f"Detrack job: Deleted\n"
+                        f"Label: Not printed"
+                    )
+                except Exception as tel_exc:
+                    logger.warning(f"[Shopify] Telegram alert failed: {tel_exc}")
 
             return {
                 "updated": True,
-                "message": "Order and Detrack job deleted cleanly (driver had not yet picked up).",
+                "message": "Order put on hold (driver has it)." if driver_job else "Order removed (driver had not picked it up).",
                 "shopify_order_id": shopify_order_id,
                 "shopify_order_name": shopify_order_name,
                 "detrack_action": detrack_action,
@@ -1168,3 +1351,60 @@ def cancel_shopee_detrack_job(shopee_order_sn: str) -> dict:
         "instructions": data.get("instructions"),
         "note": data.get("note"),
     }
+
+
+def _cancel_order_internal(db: Session, order_sync: OrderSync, label: str) -> str:
+    """Cancel an order without Detrack. Returns 'delivered', 'held' or 'cancelled'.
+    Keeps the order record. Delivered orders are left alone and flagged by alert."""
+    import html as _html
+    from app.models import DriverJob
+    from app.driver_api import hold_if_picked_up
+    from app.print_queue_client import cancel_pending_for_order
+    from app.telegram_client import send_telegram_message
+
+    name = _html.escape(order_sync.customer_name or "")
+    do_num = order_sync.detrack_do_number or "N/A"
+
+    if order_sync.delivery_status == "completed" or order_sync.collected_at:
+        send_telegram_message(
+            f"\u26a0 ORDER CANCELLED AFTER DELIVERY\n"
+            f"{_html.escape(label)}\nDO: {do_num}\nCustomer: {name}\n"
+            f"Already delivered or collected. The record is kept. Arrange the refund or return."
+        )
+        return "delivered"
+
+    open_job = (
+        db.query(DriverJob)
+        .filter(DriverJob.order_sync_id == order_sync.id, DriverJob.status.in_(["picked_up", "on_hold"]))
+        .first()
+    )
+    if open_job:
+        if open_job.status == "picked_up":
+            hold_if_picked_up(db, order_sync, label)
+        else:
+            open_job.fail_reason = "Order cancelled by customer"
+            order_sync.delivery_status = "on_hold"
+            order_sync.cancel_requested = True
+            order_sync.updated_at = datetime.utcnow()
+            db.commit()
+            send_telegram_message(
+                f"\u23f8 ORDER CANCELLED - JOB ALREADY ON HOLD\n"
+                f"{_html.escape(label)}\nDO: {do_num}\nCustomer: {name}\n"
+                f"The driver must return it to the warehouse."
+            )
+        return "held"
+
+    was_printed = order_sync.label_printed == "printed"
+    cancel_pending_for_order(db, order_sync.id)
+    order_sync.sync_status = "cancelled"
+    order_sync.delivery_status = "cancelled"
+    if not was_printed:
+        order_sync.label_printed = "skipped"
+    order_sync.updated_at = datetime.utcnow()
+    db.commit()
+    send_telegram_message(
+        f"\U0001f6ab ORDER CANCELLED\n"
+        f"{_html.escape(label)}\nDO: {do_num}\nCustomer: {name}\n"
+        f"Label: {'Already printed' if was_printed else 'Not printed'}"
+    )
+    return "cancelled"

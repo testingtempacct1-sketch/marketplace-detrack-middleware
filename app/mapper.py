@@ -17,17 +17,25 @@ def _get_channel_code(order: StandardOrder) -> str:
         return "TT"
     if "whatsapp" in source:
         return "WA"
+    if "shopee" in source:
+        return "SP"
     return "SH"
 
 
 def _build_detrack_do_number(order: StandardOrder) -> str:
+    source = (order.source or "").lower()
+    # For direct TikTok orders, use TikTok Order ID directly
+    if "tiktok" in source and not order.source_order_name:
+        return str(order.source_order_id)
     order_number = _get_order_number(order)
     channel_code = _get_channel_code(order)
     return f"ZF-{channel_code}-{order_number}"
 
 
 def map_standard_order_to_detrack(order: StandardOrder) -> dict:
-    delivery_date = order.delivery_date or date.today().isoformat()
+    from datetime import timezone, timedelta
+    sgt = timezone(timedelta(hours=8))
+    delivery_date = order.delivery_date or __import__('datetime').datetime.now(sgt).date().isoformat()
 
     item_lines = [
         {
@@ -43,6 +51,7 @@ def map_standard_order_to_detrack(order: StandardOrder) -> dict:
             "do_number": _build_detrack_do_number(order),
             "date": delivery_date,
             "deliver_to": order.customer_name,
+            "deliver_to_collect_from": order.customer_name,
             "phone_number": order.phone,
             "address": order.address,
             "postal_code": order.postal_code,

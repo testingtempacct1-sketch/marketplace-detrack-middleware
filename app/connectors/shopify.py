@@ -99,6 +99,7 @@ def shopify_order_to_standard(payload: dict) -> StandardOrder:
 
     return StandardOrder(
         source=source,
+        order_value=_shopify_total(payload),
         source_order_id=order_id,
         source_order_name=order_name,
         customer_name=customer_name,
@@ -109,3 +110,11 @@ def shopify_order_to_standard(payload: dict) -> StandardOrder:
         remarks=f"Shopify order {order_name}. {'TikTok Order ID:' + tiktok_order_id + '. ' if tiktok_order_id and 'TikTok Order ID' not in note else ''}{note}".strip(),
         delivery_date=None,
     )
+
+
+def _shopify_total(payload: dict):
+    """Order total from Shopify's total_price, or None if absent."""
+    try:
+        return float(payload.get("total_price"))
+    except (TypeError, ValueError):
+        return None
