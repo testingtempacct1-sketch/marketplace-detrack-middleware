@@ -1649,7 +1649,7 @@ async function loadFailedPrints() {
         <td class="mono" style="font-size:11px">#${o.id}</td>
         <td>${sourceBadge(o.source)}</td>
         <td class="mono" style="font-size:11px">${o.detrack_do_number || '—'}</td>
-        <td style="font-size:11px">${o.customer_name || '—'}</td>
+        <td style="font-size:11px">${o.customer_name || '—'}${typeof linkTag === 'function' ? linkTag(o) : ''}</td>
         <td style="font-size:11px;color:var(--red)">${o.label_print_error || 'Unknown error'}</td>
         <td style="white-space:nowrap">
           <a href="/orders/${o.id}/label?key=${apiKey}" target="_blank"
@@ -1868,7 +1868,7 @@ function renderSearchTable(orders) {
       <td>${sourceBadge(o.source)}</td>
       <td class="mono">${getOrderRef(o)}</td>
       <td class="mono" style="font-size:11px">${o.shopify_order_name || '—'}</td>
-      <td>${o.customer_name || '—'}</td>
+      <td>${o.customer_name || '—'}${typeof linkTag === 'function' ? linkTag(o) : ''}</td>
       <td class="mono">${o.detrack_do_number || '—'}</td>
       <td>${statusBadge(o.sync_status)}</td>
       <td>${deliveryBadge(o.delivery_status)}</td>
@@ -1980,7 +1980,7 @@ function renderFailedTable(orders) {
       <td>${sourceBadge(o.source)}</td>
       <td class="mono">${getOrderRef(o)}</td>
       <td class="mono" style="font-size:11px">${o.shopify_order_name || '—'}</td>
-      <td>${o.customer_name || '—'}</td>
+      <td>${o.customer_name || '—'}${typeof linkTag === 'function' ? linkTag(o) : ''}</td>
       <td class="mono">${o.detrack_do_number || '—'}</td>
       <td>${statusBadge(o.sync_status)}</td>
       <td class="mono">${o.retry_count ?? 0}/5</td>
@@ -2060,7 +2060,7 @@ function renderRecentTable(orders) {
       <td>${sourceBadge(o.source)}</td>
       <td class="mono">${getOrderRef(o)}</td>
       <td class="mono" style="font-size:11px">${o.shopify_order_name || '—'}</td>
-      <td>${o.customer_name || '—'}</td>
+      <td>${o.customer_name || '—'}${typeof linkTag === 'function' ? linkTag(o) : ''}</td>
       <td>${o.detrack_do_number ? '<span class="mono" style="font-size:12px">' + o.detrack_do_number + '</span>' : '&mdash;'}</td>
       <td>${statusBadge(o.sync_status)}</td>
       <td>${deliveryBadge(o.delivery_status)}</td>
@@ -3254,6 +3254,18 @@ async function olUnlink(id) {
 }
 setTimeout(loadOrderLinks, 1200);
 setInterval(loadOrderLinks, 60000);
+</script>
+<script>
+// LINK_TAG_V1: bigger tag for linked deliveries
+function linkTag(o) {
+  const l = o && typeof _olByOrder !== 'undefined' && _olByOrder[o.id];
+  if (!l) return '';
+  const w = String(l.with.join(', ')).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return `<br><span title="Delivered together with ${w}" style="display:inline-block;margin-top:3px;padding:1px 6px;border-radius:3px;`
+    + `font-size:10px;font-weight:600;letter-spacing:.04em;white-space:nowrap;background:rgba(245,158,11,.15);color:#f59e0b;border:1px solid rgba(245,158,11,.45)">`
+    + `🔗 LINKED ×${l.count}</span>`;
+}
+window.linkBadge = function () { return ''; };  // the tag replaces the small badge
 </script>
 </body>
 </html>

@@ -27,6 +27,7 @@ router = APIRouter()
 GUARDED = re.compile(r"^/print-queue/pending/?$|^/print-client/heartbeat/?$")
 ALERT_EVERY = timedelta(hours=1)
 FORMER_ALERT_EVERY = timedelta(hours=24)
+OLD_CLIENT_SHOW = timedelta(minutes=30)   # blocked old clients are listed while seen within this time
 ONLINE_WITHIN = timedelta(minutes=3)
 PAUSED = "__paused__"
 
@@ -103,7 +104,7 @@ def list_computers(db):
         c["active"] = bool(r[1] and r[1] == active_id)
         c["display"] = display_name(c)
         if c["legacy"]:
-            if last and now - last <= timedelta(hours=24):
+            if last and now - last <= OLD_CLIENT_SHOW:
                 old.append(c)
         elif not c["removed"] or c["active"]:
             comps.append(c)
