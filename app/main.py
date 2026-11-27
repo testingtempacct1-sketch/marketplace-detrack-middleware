@@ -2802,3 +2802,7 @@ _auto_reprint_install(app)
 # Linked deliveries (same customer, address and date = one stop)
 from app.order_links import install as _order_links_install
 _order_links_install(app)
+
+# /health/uptime for UptimeRobot (503 when the database is down)
+from app.uptime_check import install as _uptime_install
+_uptime_install(app)
