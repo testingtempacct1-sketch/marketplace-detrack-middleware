@@ -233,24 +233,123 @@ def printer_status():
         return mac_printer_status()
     if system != "Windows":
         return True, None
+    if time.time() - _WIN_STATUS.get("at", 0) < 15 and _WIN_STATUS.get("value"):
+        return _WIN_STATUS["value"]
     try:
-        ps = (
-            "Get-CimInstance Win32_Printer | Where-Object { $_.Default -eq $true } "
-            "| Select-Object -First 1 Name,WorkOffline,PrinterStatus | ConvertTo-Json"
-        )
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True, text=True, timeout=20,
-        )
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", WIN_STATUS_PS1],
+                             capture_output=True, text=True, timeout=25)
         if out.returncode != 0 or not out.stdout.strip():
             logger.warning("No default printer found")
             return False, None
         info = json.loads(out.stdout)
+        name = info.get("Name")
         offline = bool(info.get("WorkOffline")) or info.get("PrinterStatus") == 7
-        return (not offline), info.get("Name")
+        present = info.get("Present")  # True / False / None (can't tell)
+        if present != _LAST_PRESENCE.get("value"):
+            _LAST_PRESENCE["value"] = present
+            if present is False:
+                logger.info(f"Printer {name} is not connected (unplugged, switched off or away) - labels will wait")
+        online = (not offline) and present is not False
+        _WIN_STATUS.update(at=time.time(), value=(online, name))
+        return online, name
     except Exception as e:
         logger.warning(f"Printer check failed, assuming online: {e}")
         return True, None
+
+
+_WIN_STATUS = {}
+WIN_STATUS_PS1 = r"""
+$ErrorActionPreference = "SilentlyContinue"
+$p = Get-CimInstance Win32_Printer | Where-Object { $_.Default -eq $true } | Select-Object -First 1
+if (-not $p) { exit 1 }
+$present = $null
+$port = [string]$p.PortName
+if ($port -like "USB*" -or $port -like "DOT4*") {
+    $m = [regex]::Match(($p.Name + " " + $p.DriverName), "[A-Z]{1,4}-?[0-9]{3,5}[A-Z]*")
+    if ($m.Success) {
+        $dev = Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -like ("*" + $m.Value + "*") }
+        $present = [bool]$dev
+    }
+} else {
+    $pp = Get-PrinterPort -Name $port
+    $h = $pp.PrinterHostAddress; $n = $pp.PortNumber
+    if ($h) {
+        if (-not $n) { $n = 9100 }
+        $c = New-Object System.Net.Sockets.TcpClient
+        $present = $c.ConnectAsync($h, [int]$n).Wait(3000)
+        $c.Close()
+    }
+}
+[pscustomobject]@{ Name = $p.Name; WorkOffline = $p.WorkOffline; PrinterStatus = $p.PrinterStatus; Port = $port; Present = $present } | ConvertTo-Json -Compress
+"""
+
+WIN_JOBS_PS1 = r"""
+param([string]$Printer, [switch]$Remove)
+$ErrorActionPreference = "SilentlyContinue"
+$jobs = @(Get-PrintJob -PrinterName $Printer | Where-Object { $_.DocumentName -eq "ZenZuFu label" })
+if ($Remove) { foreach ($j in $jobs) { Remove-PrintJob -InputObject $j } }
+@($jobs | ForEach-Object { [string]$_.JobStatus }) | ConvertTo-Json -Compress
+"""
+
+
+_WIN_JOBS_FILE = {}
+
+
+def _win_jobs(printer, remove=False):
+    """Statuses of our labels still in the Windows print queue, or None if it can't be read."""
+    try:
+        if not _WIN_JOBS_FILE.get("path") or not os.path.exists(_WIN_JOBS_FILE["path"]):
+            with tempfile.NamedTemporaryFile(suffix=".ps1", delete=False, mode="w", encoding="utf-8-sig") as pf:
+                pf.write(WIN_JOBS_PS1)
+                _WIN_JOBS_FILE["path"] = pf.name
+        args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _WIN_JOBS_FILE["path"], "-Printer", printer or ""]
+        if remove:
+            args.append("-Remove")
+        out = subprocess.run(args, capture_output=True, text=True, timeout=25)
+        if out.returncode != 0:
+            return None
+        t = (out.stdout or "").strip()
+        if not t:
+            return []
+        v = json.loads(t)
+        return [v] if isinstance(v, str) else list(v or [])
+    except Exception:
+        return None
+
+
+def wait_for_windows_job(printer) -> tuple:
+    """After a label is handed to Windows: wait until it has left the Windows print queue.
+    Same rules as the Mac: 90 seconds of awake time, sleep restarts the clock, printer unplugged -> back to the queue."""
+    global RELEASE_JOB
+    awake = 0.0
+    last_m, last_w = time.monotonic(), time.time()
+    first = True
+    while awake < MAC_JOB_TIMEOUT:
+        jobs = _win_jobs(printer)
+        if jobs is None:
+            if first:
+                return True, "sent to Windows (print queue can't be read on this PC)"
+        elif not [j for j in jobs if not re.search(r"Printed|Complete|Deleted", j or "", re.I)]:
+            return True, "completed"
+        first = False
+        _WIN_STATUS.clear()
+        online, _ = printer_status()
+        if not online:
+            _win_jobs(printer, remove=True)
+            if _LAST_PRESENCE.get("value") is False:
+                RELEASE_JOB = True
+                return False, "the printer was disconnected while printing; the label goes back in the queue"
+            return False, "the printer is offline or paused in Windows (Settings > Printers > open the printer)"
+        time.sleep(2)
+        now_m, now_w = time.monotonic(), time.time()
+        if (now_w - last_w) - (now_m - last_m) > 30:
+            logger.info("The PC was asleep while a label was printing - giving it another 90s now that it is awake")
+            awake = 0.0
+        else:
+            awake += now_m - last_m
+        last_m, last_w = now_m, now_w
+    _win_jobs(printer, remove=True)
+    return False, "label stuck in the Windows print queue for 90s (printer asleep, jammed or out of labels?)"
 
 
 def send_heartbeat(online, name):
@@ -440,6 +539,15 @@ def print_image(image_bytes: bytes, title: str) -> bool:
                 return True
             logger.error(f"NOT printed: {title}: {why}")
             global LAST_PRINT_ERROR
+            LAST_PRINT_ERROR = why
+            return False
+        if result.returncode == 0 and system == "Windows":
+            pname = (re.search(r"Printer: (.+?) \|", out) or [None, None])[1] or printer_status()[1]
+            ok, why = wait_for_windows_job(pname)
+            if ok:
+                logger.info(f"Printed: {title} ({why})")
+                return True
+            logger.error(f"NOT printed: {title}: {why}")
             LAST_PRINT_ERROR = why
             return False
         if result.returncode == 0:
