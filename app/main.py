@@ -1284,7 +1284,7 @@ async def tiktok_oauth_start(shop: str = Query(default=""), _: bool = Depends(re
         f"https://auth.tiktok-shops.com/oauth/authorize"
         f"?app_key={_app_key}"
         f"&state={_state}"
-        f"&scope=seller.order.info,seller.fulfillment.basic,seller.delivery.status.write,seller.authorization.info,seller.logistics,seller.return_refund.basic"
+        f"&scope=seller.order.info,seller.fulfillment.basic,seller.delivery.status.write,seller.authorization.info,seller.logistics,seller.return_refund.basic,seller.product.basic,seller.product.write"
     )
     return {"auth_url": auth_url, "message": "Open this URL in browser to authorize"}
 
@@ -2806,3 +2806,25 @@ _order_links_install(app)
 # /health/uptime for UptimeRobot (503 when the database is down)
 from app.uptime_check import install as _uptime_install
 _uptime_install(app)
+
+# Stock sync: Shopify is the master stock, pushed to linked TikTok SKUs
+from app.stock_sync import install as _stock_sync_install
+_stock_sync_install(app)
+
+# WhatsApp Cloud API (ordering number)
+from app.whatsapp_cloud import install as _wa_install
+_wa_install(app)
+from app.wa_bot import install as _wa_bot_install
+_wa_bot_install(app)
+from app.wa_pay import install as _wa_pay_install
+_wa_pay_install(app)
+from app.wa_updates import install as _wa_updates_install
+_wa_updates_install(app)
+from app.wa_relay import install as _wa_relay_install
+_wa_relay_install(app)
+from app.wa_refund import install as _wa_refund_install
+_wa_refund_install(app)
+
+# Order tracking on the website (www.zenzufudurians.com.sg/pages/track)
+from app.track_site import install as _track_site_install
+_track_site_install(app)

@@ -1008,6 +1008,63 @@
   <div id="ol-list" style="padding:8px 20px 14px;font-size:12px">—</div>
 </div>
 
+<!-- STOCK_SYNC_V1 -->
+<div class="section" style="margin-bottom:20px">
+  <div class="section-header">
+    <div class="section-title">📦 STOCK SYNC (TIKTOK ⇄ WEBSITE) <span id="ss-state" style="color:var(--text3)"></span></div>
+    <div style="display:flex;gap:6px">
+      <button class="action-btn" onclick="ssRematch()" style="font-size:10px;padding:3px 8px">🔍 FIND MATCHES</button>
+      <button class="action-btn" onclick="loadStockSync(true)" style="font-size:10px;padding:3px 8px">↺ REFRESH</button>
+    </div>
+  </div>
+  <div style="padding:6px 20px 0;font-size:11px;color:var(--text3)">TikTok and the website keep the same stock. Change stock on TikTok as usual (website edits count too); a sale anywhere — TikTok, website or WhatsApp bot — lowers both. Linked live-exclusive copies share the same number. The Iconic Shop is not included.</div>
+  <div id="ss-bar" style="padding:8px 20px 0;font-size:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"></div>
+  <div id="ss-preview" style="padding:4px 20px 0;font-size:12px"></div>
+  <div id="ss-list" style="padding:8px 20px 14px;font-size:12px">—</div>
+</div>
+
+<!-- WA_BOT_V1 -->
+<div class="section" style="margin-bottom:20px">
+  <div class="section-header">
+    <div class="section-title">💬 WHATSAPP BOT <span id="wb-mode" style="color:var(--text3)"></span></div>
+    <button class="action-btn" onclick="loadWaBot()" style="font-size:10px;padding:3px 8px">↺ REFRESH</button>
+  </div>
+  <div style="padding:10px 20px;font-size:12px;display:flex;gap:16px;flex-wrap:wrap;align-items:end">
+    <label>Delivery fee ($)<br><input id="wb-fee" type="number" min="0" step="0.5" style="width:80px"></label>
+    <label>Free delivery from ($)<br><input id="wb-free" type="number" min="0" step="1" placeholder="none" style="width:100px"></label>
+    <label>Same-day cut-off (hour, 0-23)<br><input id="wb-cut" type="number" min="0" max="23" style="width:80px"></label>
+    <label>Days ahead customers can book<br><input id="wb-days" type="number" min="1" max="30" style="width:80px"></label>
+    <button class="action-btn" onclick="saveWaBot()" style="font-size:11px;padding:4px 10px">💾 SAVE</button>
+    <span id="wb-msg" style="color:var(--text3)"></span>
+  </div>
+  <div style="padding:0 20px 4px;font-size:11px;color:var(--text3)">Products shown in the bot = Active products on Shopify with stock. Untick to hide one from the bot only (it stays on the website).</div>
+  <div id="wb-products" style="padding:4px 20px 8px;font-size:12px">—</div>
+  <div id="wb-orders" style="padding:0 20px 14px;font-size:12px"></div>
+</div>
+
+<!-- WA_ADS_V1 -->
+<div class="section" style="margin-bottom:20px">
+  <div class="section-header">
+    <div class="section-title">📣 WHATSAPP ADS</div>
+    <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+      <select id="wad-days" onchange="loadWaAds()" style="background:var(--bg2,#111);color:inherit;border:1px solid var(--border2,#333)">
+        <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select>
+      <button class="action-btn" onclick="loadWaAds()" style="font-size:10px;padding:3px 8px">↺ REFRESH</button>
+    </div>
+  </div>
+  <div id="wad-list" style="padding:8px 20px 14px;font-size:12px">—</div>
+</div>
+
+<!-- WA_UPD_V1 -->
+<div class="section" style="margin-bottom:20px">
+  <div class="section-header">
+    <div class="section-title">📨 WHATSAPP UPDATES</div>
+    <button class="action-btn" onclick="loadWaUpd()" style="font-size:10px;padding:3px 8px">↺ REFRESH</button>
+  </div>
+  <div style="padding:6px 20px 0;font-size:11px;color:var(--text3)">Tracking and delivered messages sent to customers. ✓ sent · ✓✓ reached their phone · 👁 read (only if they have read receipts on) · ❌ failed · ⏭ skipped.</div>
+  <div id="wu-list" style="padding:8px 20px 14px;font-size:12px">—</div>
+</div>
+
 <!-- PRINTNODE STATUS -->
 <div class="section" id="old-printer-status" data-hidden-by="PRINT_MERGE_V1" style="margin-bottom:20px">
   <div class="section-header">
@@ -3266,6 +3323,295 @@ function linkTag(o) {
     + `🔗 LINKED ×${l.count}</span>`;
 }
 window.linkBadge = function () { return ''; };  // the tag replaces the small badge
+</script>
+<script>
+// STOCK_SYNC_V1 STOCK_SYNC_V2
+let _ss = null;
+function ssEsc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function ssPost(path, body) {
+  return apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+}
+async function loadStockSync(refresh) {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  const el = document.getElementById('ss-list');
+  try { _ss = await apiFetch('/admin/stock-links' + (refresh ? '?refresh=true' : '')); }
+  catch (e) { el.textContent = 'Could not load: ' + (e.message || e); return; }
+  const c = _ss.counts;
+  document.getElementById('ss-state').innerHTML = _ss.enabled ? '<span style="color:#3fb950">● ON</span>' : '<span style="color:#d29922">● OFF (review mode)</span>';
+  let bar = `<span>${c.linked} linked · ${c.suggested} to confirm · ${c.not_linked} not linked</span>`;
+  if (c.suggested) bar += ` <button class="action-btn" onclick="ssConfirm()" style="font-size:10px;padding:3px 8px">✔ CONFIRM ALL SUGGESTED</button>`;
+  bar += _ss.enabled
+    ? ` <button class="action-btn" onclick="ssEnable(false)" style="font-size:10px;padding:3px 8px">⏸ SWITCH OFF</button>`
+    : ` <button class="action-btn" onclick="ssPreview()" style="font-size:10px;padding:3px 8px">👁 PREVIEW</button> <button class="action-btn" onclick="ssEnable(true)" style="font-size:10px;padding:3px 8px">▶ SWITCH ON</button>`;
+  if (_ss.last_error) bar += ` <span style="color:#f85149">⚠ ${ssEsc(_ss.last_error)}</span>`;
+  document.getElementById('ss-bar').innerHTML = bar;
+  const opts = _ss.shopify_options.map(o => `<option value="${ssEsc(o.id)}">${ssEsc(o.label)} (${o.qty})</option>`).join('');
+  el.innerHTML = '<table style="width:100%;border-collapse:collapse"><tr style="color:var(--text3);text-align:left"><th>TikTok SKU</th><th>TikTok</th><th>Shopify size</th><th>Shopify</th><th></th></tr>' +
+    _ss.rows.map(r => {
+      const tag = r.how === 'suggested' ? '<span style="color:#d29922">suggested</span>' : (r.how ? '' : '<span style="color:var(--text3)">not linked</span>');
+      const diff = r.how && r.how !== 'suggested' && r.shopify_qty !== null && r.shopify_qty !== r.tiktok_qty ? ' style="color:#d29922"' : '';
+      const pick = `<select onchange="ssLink('${r.tiktok_sku_id}', this.value)" style="max-width:260px;background:var(--bg2,#111);color:inherit;border:1px solid var(--border2,#333)"><option value="">${r.shopify ? 'change…' : 'link to…'}</option>${opts}</select>`;
+      const acts = (r.how === 'suggested' ? `<button class="action-btn" onclick="ssConfirmOne('${r.tiktok_sku_id}')" style="font-size:10px;padding:2px 6px">✔</button> ` : '')
+        + (r.how ? `<button class="action-btn" onclick="ssUnlink('${r.tiktok_sku_id}')" style="font-size:10px;padding:2px 6px">✕</button> ` : '') + pick;
+      return `<tr style="border-top:1px solid var(--border,#222)"><td>${ssEsc(r.tiktok)}${r.tiktok_status !== 'ACTIVATE' ? ' <span style="color:var(--text3)">(off)</span>' : ''}</td>`
+        + `<td${diff}>${r.tiktok_qty}</td><td>${r.shopify ? ssEsc(r.shopify) + ' ' + tag : tag}</td><td>${r.shopify_qty ?? '—'}</td><td style="white-space:nowrap">${acts}</td></tr>`;
+    }).join('') + '</table>';
+}
+async function ssRematch() {
+  const el = document.getElementById('ss-preview');
+  try { const d = await ssPost('/admin/stock-links/rematch'); el.textContent = d.new_suggestions + ' new suggestion(s) found.'; }
+  catch (e) { el.textContent = 'Matching failed: ' + (e.message || e); }
+  loadStockSync(true);
+}
+async function ssConfirm() { if (!confirm('Confirm all suggested links?')) return; await ssPost('/admin/stock-links/confirm'); loadStockSync(); }
+async function ssConfirmOne(id) { await ssPost('/admin/stock-links/confirm', { tiktok_sku_id: id }); loadStockSync(); }
+async function ssUnlink(id) { if (!confirm('Unlink this TikTok SKU?')) return; await ssPost('/admin/stock-links/unlink', { tiktok_sku_id: id }); loadStockSync(); }
+async function ssLink(id, vid) { if (!vid) return; await ssPost('/admin/stock-links/link', { tiktok_sku_id: id, shopify_variant_id: vid }); loadStockSync(true); }
+async function ssPreview() {
+  const el = document.getElementById('ss-preview');
+  el.textContent = 'Checking…';
+  try {
+    const d = await apiFetch('/admin/stock-links/preview');
+    el.innerHTML = d.changes.length
+      ? '<b>Switching on would change:</b><br>' + d.changes.map(c => `• ${ssEsc(c.where)} – ${ssEsc(c.item)}: ${c.from} → <b>${c.to}</b>`).join('<br>') + '<br><span style="color:var(--text3)">The first round starts from TikTok\'s numbers.</span>'
+      : 'Nothing would change right now.';
+  } catch (e) { el.textContent = 'Preview failed: ' + (e.message || e); }
+}
+async function ssEnable(on) {
+  if (on && !confirm('Switch stock sync ON? TikTok and the website will keep the same stock from now on, starting from TikTok\'s numbers.')) return;
+  await ssPost('/admin/stock-links/enable', { enabled: on });
+  document.getElementById('ss-preview').textContent = '';
+  loadStockSync();
+}
+setTimeout(() => loadStockSync(false), 1500);
+setInterval(() => loadStockSync(false), 120000);
+</script>
+<script>
+// WA_BOT_V1
+let _wb = null;
+function wbEsc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function loadWaBot() {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  try { _wb = await apiFetch('/admin/wa-bot/settings'); } catch (e) { document.getElementById('wb-products').textContent = 'Could not load: ' + (e.message || e); return; }
+  document.getElementById('wb-mode').textContent = _wb.mode === 'live' ? '● LIVE' : (_wb.mode === 'test' ? '● TEST (only test numbers get replies)' : '● OFF');
+  document.getElementById('wb-fee').value = _wb.delivery_fee;
+  document.getElementById('wb-free').value = _wb.free_threshold ?? '';
+  document.getElementById('wb-cut').value = _wb.cutoff_hour;
+  document.getElementById('wb-days').value = _wb.days_ahead;
+  document.getElementById('wb-products').innerHTML = _wb.products.map(p =>
+    `<label style="display:inline-block;margin:2px 14px 2px 0"><input type="checkbox" class="wb-show" value="${wbEsc(p.id)}" ${p.hidden ? '' : 'checked'}> ${wbEsc(p.title)} <span style="color:var(--text3)">(${p.in_stock}/${p.sizes} sizes in stock)</span></label>`).join('') || 'No active Shopify products.';
+  try {
+    const o = await apiFetch('/admin/wa-bot/orders?limit=8');
+    document.getElementById('wb-orders').innerHTML = o.length ? '<b>Latest bot orders</b><br>' + o.map(x => `${wbEsc(x.ref)} · ${wbEsc(x.status)} · $${Number(x.total).toFixed(2)} · ${wbEsc(x.delivery_date)} · ${wbEsc(x.name)} (+${wbEsc(x.wa_id)})`).join('<br>') : '';
+  } catch (e) {}
+}
+async function saveWaBot() {
+  const hidden = [...document.querySelectorAll('.wb-show')].filter(c => !c.checked).map(c => c.value);
+  const free = document.getElementById('wb-free').value.trim();
+  const body = { delivery_fee: Number(document.getElementById('wb-fee').value || 0), free_threshold: free === '' ? null : Number(free),
+                 cutoff_hour: Number(document.getElementById('wb-cut').value || 20), days_ahead: Number(document.getElementById('wb-days').value || 7), hidden_products: hidden };
+  const m = document.getElementById('wb-msg');
+  try { await apiFetch('/admin/wa-bot/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); m.textContent = 'Saved ✓'; }
+  catch (e) { m.textContent = 'Save failed: ' + (e.message || e); }
+  setTimeout(() => m.textContent = '', 3000); loadWaBot();
+}
+setTimeout(loadWaBot, 1800);
+</script>
+<script>
+// WA_ADS_V1
+function wadEsc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function loadWaAds() {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  const el = document.getElementById('wad-list');
+  let rows;
+  try { rows = await apiFetch('/admin/wa-bot/ads?days=' + document.getElementById('wad-days').value); }
+  catch (e) { el.textContent = 'Could not load: ' + (e.message || e); return; }
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text3)">No chats from ads yet.</span>'; return; }
+  el.innerHTML = '<table style="width:100%;border-collapse:collapse"><tr style="color:var(--text3);text-align:left"><th>Ad</th><th>Chats</th><th>Orders</th><th>Paid</th><th>Revenue</th><th>Chat → paid</th></tr>' +
+    rows.map(r => `<tr style="border-top:1px solid var(--border,#222)"><td>${wadEsc(r.headline || '(no headline)')} <span style="color:var(--text3)">${wadEsc(r.source_type || '')} ${wadEsc(r.source_id || '')}</span></td>`
+      + `<td>${r.chats}</td><td>${r.orders}</td><td>${r.paid}</td><td>$${r.revenue.toFixed(2)}</td><td>${r.chats ? Math.round(100 * r.paid / r.chats) + '%' : '—'}</td></tr>`).join('') + '</table>';
+}
+setTimeout(loadWaAds, 2200);
+</script>
+<style>
+.ss-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px}
+.ss-tabs button{font-size:11px;padding:4px 10px;border:1px solid var(--border2,#333);background:transparent;color:inherit;cursor:pointer;border-radius:4px}
+.ss-tabs button.on{border-color:#d29922;color:#d29922}
+.ss-card{border-top:1px solid var(--border,#222);padding:8px 0;display:flex;flex-direction:column;gap:3px}
+.ss-row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.ss-row .n{white-space:nowrap;color:var(--text3)}
+.ss-row .n b{color:inherit}
+.ss-act{display:flex;gap:6px;align-items:center;margin-top:3px}
+.ss-act select{flex:1;min-width:0;max-width:100%;background:var(--bg2,#111);color:inherit;border:1px solid var(--border2,#333);padding:3px}
+.ss-act button{font-size:11px;padding:3px 9px}
+</style>
+<script>
+// STOCK_SYNC_V3: compact cards + filter tabs (replaces the table view)
+let _ssTab = null;
+function ssCard(r, opts) {
+  const tag = r.how === 'suggested' ? ' <span style="color:#d29922">suggested</span>' : (r.how ? ' <span style="color:#3fb950">linked</span>' : '');
+  const diff = r.how && r.how !== 'suggested' && r.shopify_qty !== null && r.shopify_qty !== r.tiktok_qty;
+  const off = r.tiktok_status !== 'ACTIVATE' ? ' <span style="color:var(--text3)">(off)</span>' : '';
+  const btns = (r.how === 'suggested' ? `<button class="action-btn" title="Confirm" onclick="ssConfirmOne('${r.tiktok_sku_id}')">✔</button>` : '')
+    + (r.how ? `<button class="action-btn" title="Unlink" onclick="ssUnlink('${r.tiktok_sku_id}')">✕</button>` : '');
+  const pick = `<select onchange="ssLink('${r.tiktok_sku_id}', this.value)"><option value="">${r.shopify ? 'change website size…' : 'link to website size…'}</option>${opts}</select>`;
+  return `<div class="ss-card">`
+    + `<div class="ss-row"><span>🎵 ${ssEsc(r.tiktok)}${off}</span><span class="n"${diff ? ' style="color:#d29922"' : ''}>TikTok <b>${r.tiktok_qty}</b></span></div>`
+    + `<div class="ss-row"><span>🌐 ${r.shopify ? ssEsc(r.shopify) : '<span style="color:var(--text3)">not linked</span>'}${tag}</span>`
+    + `<span class="n">${r.shopify_qty === null || r.shopify_qty === undefined ? '' : `Website <b>${r.shopify_qty}</b>`}</span></div>`
+    + `<div class="ss-act">${btns}${pick}</div></div>`;
+}
+function ssSetTab(t) { _ssTab = t; ssRender(); }
+function ssRender() {
+  const el = document.getElementById('ss-list');
+  if (!_ss) return;
+  const groups = { confirm: _ss.rows.filter(r => r.how === 'suggested'), linked: _ss.rows.filter(r => r.how && r.how !== 'suggested'),
+                   none: _ss.rows.filter(r => !r.how), all: _ss.rows };
+  if (!_ssTab) _ssTab = groups.confirm.length ? 'confirm' : (groups.linked.length ? 'linked' : 'all');
+  const names = { confirm: 'To confirm', linked: 'Linked', none: 'Not linked', all: 'All' };
+  const tabs = Object.keys(names).map(k => `<button class="${k === _ssTab ? 'on' : ''}" onclick="ssSetTab('${k}')">${names[k]} (${groups[k].length})</button>`).join('');
+  const opts = _ss.shopify_options.map(o => `<option value="${ssEsc(o.id)}">${ssEsc(o.label)} (${o.qty})</option>`).join('');
+  const rows = groups[_ssTab];
+  el.innerHTML = `<div class="ss-tabs">${tabs}</div>` + (rows.length ? rows.map(r => ssCard(r, opts)).join('')
+    : '<div style="color:var(--text3);padding:6px 0">Nothing here.</div>');
+}
+async function loadStockSync(refresh) {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  const el = document.getElementById('ss-list');
+  try { _ss = await apiFetch('/admin/stock-links' + (refresh ? '?refresh=true' : '')); }
+  catch (e) { el.textContent = 'Could not load: ' + (e.message || e); return; }
+  const c = _ss.counts;
+  document.getElementById('ss-state').innerHTML = _ss.enabled ? '<span style="color:#3fb950">● ON</span>' : '<span style="color:#d29922">● OFF (review mode)</span>';
+  let bar = `<span style="width:100%">${c.linked} linked · ${c.suggested} to confirm · ${c.not_linked} not linked</span>`;
+  if (c.suggested) bar += `<button class="action-btn" onclick="ssConfirm()" style="font-size:10px;padding:4px 8px">✔ CONFIRM ALL</button>`;
+  bar += _ss.enabled
+    ? `<button class="action-btn" onclick="ssEnable(false)" style="font-size:10px;padding:4px 8px">⏸ SWITCH OFF</button>`
+    : `<button class="action-btn" onclick="ssPreview()" style="font-size:10px;padding:4px 8px">👁 PREVIEW</button><button class="action-btn" onclick="ssEnable(true)" style="font-size:10px;padding:4px 8px">▶ SWITCH ON</button>`;
+  if (_ss.last_error) bar += `<span style="color:#f85149;width:100%">⚠ ${ssEsc(_ss.last_error)}</span>`;
+  const b = document.getElementById('ss-bar'); b.innerHTML = bar; b.style.justifyContent = 'flex-start';
+  if (_ssTab && _ssTab !== 'all') {
+    const k = { confirm: c.suggested, linked: c.linked, none: c.not_linked }[_ssTab];
+    if (!k) _ssTab = null;
+  }
+  ssRender();
+}
+</script>
+<style>
+/* WA_BOT_V2 */
+.wb-grid{display:grid !important;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 14px !important;align-items:end !important;text-align:left !important}
+.wb-grid label{display:flex;flex-direction:column;gap:5px;text-align:left !important;font-size:11px;color:var(--text3)}
+.wb-grid input{width:100% !important;box-sizing:border-box;background:var(--bg2,#111);color:inherit;border:1px solid var(--border2,#333);
+  padding:7px 8px;font-size:14px;border-radius:4px}
+.wb-grid .wb-save{grid-column:1/-1;display:flex;gap:10px;align-items:center}
+.wb-grid .wb-save button{padding:7px 16px !important;font-size:12px !important}
+@media (max-width:700px){ .wb-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
+</style>
+<script>
+(function () {
+  const fee = document.getElementById('wb-fee'); if (!fee) return;
+  const box = fee.closest('label').parentElement; box.classList.add('wb-grid');
+  const hints = { 'wb-fee': 'Delivery fee ($)', 'wb-free': 'Free delivery from ($)', 'wb-cut': 'Same-day cut-off (20 = 8pm)', 'wb-days': 'Days ahead to book' };
+  for (const id in hints) { const l = document.getElementById(id).closest('label'); l.firstChild.textContent = hints[id]; const br = l.querySelector('br'); if (br) br.remove(); }
+  const save = box.querySelector('button'), msg = document.getElementById('wb-msg');
+  const row = document.createElement('div'); row.className = 'wb-save'; box.appendChild(row); row.appendChild(save); row.appendChild(msg);
+  document.getElementById('wb-free').placeholder = 'none';
+})();
+</script>
+<style>
+.wu-card{border-top:1px solid var(--border,#222);padding:7px 0;display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.wu-card .l{min-width:0}.wu-card .r{white-space:nowrap;text-align:right}
+</style>
+<script>
+// WA_UPD_V1
+function wuEsc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+const WU_ST = { sent: ['✓ sent', 'var(--text3)'], delivered: ['✓✓ reached phone', '#3fb950'], read: ['👁 read', '#58a6ff'],
+                failed: ['❌ failed', '#f85149'], skipped: ['⏭ skipped', '#d29922'] };
+async function loadWaUpd() {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  const el = document.getElementById('wu-list');
+  let rows;
+  try { rows = await apiFetch('/admin/wa-updates/recent?limit=40'); } catch (e) { el.textContent = 'Could not load: ' + (e.message || e); return; }
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text3)">No messages sent yet.</span>'; return; }
+  el.innerHTML = rows.map(r => {
+    const st = WU_ST[r.status] || [wuEsc(r.status), 'inherit'];
+    const t = r.sent_at ? new Date(r.sent_at + (String(r.sent_at).endsWith('Z') ? '' : 'Z')).toLocaleString('en-SG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const what = r.kind === 'delivered' ? '✅ Delivered' : '🚚 On the way';
+    const how = r.how === 'template' ? ' · template' : (r.how && r.how.startsWith('text') ? ' · message' + (r.how === 'text+photo' ? ' + photo' : '') : '');
+    return `<div class="wu-card"><div class="l">${what} · <b>${wuEsc(r.customer || '')}</b> ${wuEsc(r.ref || '')}<br>`
+      + `<span style="color:var(--text3)">${t}${r.wa_id ? ' · +' + wuEsc(r.wa_id) : ''}${how}</span>`
+      + (r.error && (r.status === 'failed' || r.status === 'skipped') ? `<br><span style="color:${st[1]}">${wuEsc(r.error)}</span>` : '')
+      + `</div><div class="r" style="color:${st[1]}">${st[0]}</div></div>`;
+  }).join('');
+}
+setTimeout(() => loadWaUpd(), 2400);
+setInterval(() => loadWaUpd(), 120000);
+</script>
+<script>
+// WA_QUEUE_HIDDEN: tracking links now go out automatically from 8010 1910
+(function () {
+  const e = document.getElementById('wa-pending'); if (!e) return;
+  const sec = e.closest('.section') || e.parentElement.parentElement.parentElement;
+  if (sec) sec.style.display = 'none';
+})();
+</script>
+<script>
+// WA_UPD_TOGGLE: hide/show WHATSAPP UPDATES (remembered), with a last-24h summary in the title
+(function () {
+  const list = document.getElementById('wu-list'); if (!list) return;
+  const sec = list.closest('.section'), hdr = sec.querySelector('.section-header'), desc = list.previousElementSibling;
+  const title = hdr.querySelector('.section-title'), refresh = hdr.querySelector('button');
+  const sum = document.createElement('span'); sum.style.cssText = 'margin-left:8px;font-size:11px;letter-spacing:0;color:var(--text3)'; title.appendChild(sum);
+  const box = document.createElement('div'); box.style.cssText = 'display:flex;gap:6px';
+  const btn = document.createElement('button'); btn.className = 'action-btn'; btn.style.cssText = 'font-size:10px;padding:3px 8px';
+  hdr.insertBefore(box, refresh); box.appendChild(btn); box.appendChild(refresh);
+  let hidden = true; try { const v = localStorage.getItem('wu_hidden'); if (v !== null) hidden = v === '1'; } catch (e) {}
+  function apply() { list.style.display = hidden ? 'none' : ''; if (desc) desc.style.display = hidden ? 'none' : ''; refresh.style.display = hidden ? 'none' : '';
+                     btn.textContent = hidden ? 'SHOW' : 'HIDE'; try { localStorage.setItem('wu_hidden', hidden ? '1' : '0'); } catch (e) {} }
+  btn.onclick = () => { hidden = !hidden; apply(); if (!hidden && typeof loadWaUpd === 'function') loadWaUpd(); };
+  apply();
+  async function summary() {
+    if (typeof apiKey === 'undefined' || !apiKey) return;
+    try {
+      const rows = await apiFetch('/admin/wa-updates/recent?limit=300'), since = Date.now() - 864e5;
+      const day = rows.filter(r => r.sent_at && new Date(r.sent_at + (String(r.sent_at).endsWith('Z') ? '' : 'Z')).getTime() >= since);
+      const f = day.filter(r => r.status === 'failed').length;
+      sum.innerHTML = day.length ? `${new Set(day.map(r => r.order_sync_id)).size} orders in last 24h · ` + (f ? `<span style="color:#f85149">❌ ${f} failed</span>` : '<span style="color:#3fb950">no failures</span>') : '';
+    } catch (e) {}
+  }
+  setTimeout(summary, 2600); setInterval(summary, 120000);
+})();
+</script>
+<script>
+// WA_UPD_GROUPED: one line per order (On the way -> Delivered), both WhatsApp statuses on the right
+async function loadWaUpd() {
+  if (typeof apiKey === 'undefined' || !apiKey) return;
+  const el = document.getElementById('wu-list');
+  let rows;
+  try { rows = await apiFetch('/admin/wa-updates/recent?limit=150'); } catch (e) { el.textContent = 'Could not load: ' + (e.message || e); return; }
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text3)">No messages sent yet.</span>'; return; }
+  el.innerHTML = wuGroupHtml(rows);
+}
+function wuGroupHtml(rows) {
+  const by = new Map();
+  for (const r of rows) {
+    const k = r.order_sync_id ?? r.ref;
+    if (!by.has(k)) by.set(k, {});
+    const g = by.get(k); if (!g[r.kind]) g[r.kind] = r;
+  }
+  const when = s => s ? new Date(s + (String(s).endsWith('Z') ? '' : 'Z')).toLocaleString('en-SG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const badge = (icon, r) => { const st = WU_ST[r.status] || [wuEsc(r.status), 'inherit']; return `${icon} <span style="color:${st[1]}">${st[0]}</span>`; };
+  return [...by.values()].slice(0, 40).map(g => {
+    const m = g.delivered || g.on_way;
+    const what = g.delivered ? '✅ Delivered' : '🚚 On the way';
+    const how = m.how === 'template' ? ' · template' : (m.how && m.how.startsWith('text') ? ' · message' + (m.how === 'text+photo' ? ' + photo' : '') : '');
+    const right = [g.on_way && badge('🚚', g.on_way), g.delivered && badge('✅', g.delivered)].filter(Boolean).join('<br>');
+    const errs = [g.on_way, g.delivered].filter(r => r && r.error && (r.status === 'failed' || r.status === 'skipped'))
+                 .map(r => `<br><span style="color:${WU_ST[r.status][1]}">${wuEsc(r.error)}</span>`).join('');
+    return `<div class="wu-card"><div class="l">${what} · <b>${wuEsc(m.customer || '')}</b> ${wuEsc(m.ref || '')}<br>`
+      + `<span style="color:var(--text3)">${when(m.sent_at)}${m.wa_id ? ' · +' + wuEsc(m.wa_id) : ''}${how}</span>${errs}</div>`
+      + `<div class="r">${right}</div></div>`;
+  }).join('');
+}
 </script>
 </body>
 </html>
